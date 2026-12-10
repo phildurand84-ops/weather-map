@@ -16,6 +16,14 @@ Or by hand:
 
 The first start downloads weather data, which takes about 3 minutes. After that the server keeps a copy in `data/` and refreshes it every 6 hours.
 
+## Online version
+
+The map is also published at https://phildurand84-ops.github.io/weather-map/ (globe: `globe.html`).
+GitHub builds it automatically with `.github/workflows/publish.yml`: every 6 hours it downloads
+NOAA's GFS weather model (`pipeline/fetch_gfs.py`), finds the highs, lows and fronts
+(`pipeline/process.py`), and publishes the pages (`scripts/build-site.mjs`).
+To update it by hand, open the repo's Actions tab, pick "Update weather map", and click "Run workflow".
+
 ## What's where
 
 - `server.js`: the little web server. It sends the page to your browser and keeps the weather data fresh.
