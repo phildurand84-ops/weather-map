@@ -4,6 +4,11 @@ An interactive map of highs, lows and fronts over North America that you can scr
 
 ## Run it
 
+The easy way: double-click `start-map.bat`. It starts the server and opens the globe in your browser. Close the black window to stop it.
+
+Or by hand:
+
+
 1. Install Node.js (the LTS version) from nodejs.org.
 2. Open PowerShell in this folder and run `npm install` once. It downloads the libraries listed in package.json into a `node_modules` folder.
 3. Run `npm run dev` and open http://localhost:5173 in your browser.
