@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather fronts map</title>
+<meta name="claude:search" content="An interactive North America weather map that shows high and low pressure centres, isobars, temperature shading and cold, warm and stationary fronts. Drag the timeline or press play to watch the weather systems move across several past days and the coming five days. Dark broadcast-style map with blue triangles and red half-circles for fronts, like a TV weather chart.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a forecaster's console, calm and precise, the map does the talking
+   IDEA: the surface analysis chart a meteorologist draws, made live and scrubbable
+   PICTURE: full-bleed dark map with shaded temperature, white isobars, symbol fronts, big H and L
+   COLOUR and TYPE: deep ocean navy, slate land, signal red and blue for fronts; Barlow Semi Condensed like chart lettering
+   LAYOUT: map fills the first screen, timeline docked under it, reading guide below */
+:root{color-scheme:dark;--bg:#0a1424;--panel:#101e33;--ink:#e8eef6;--mute:#93a4ba;--line:#22344f;--red:#ff4b4b;--blue:#3d8bff;--acc:#ffd166}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Semi Condensed",Barlow,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;justify-content:space-between;padding:14px max(3vw,14px) 10px}
+h1{font-size:clamp(24px,3.4vw,36px);line-height:1.05;margin:0;font-weight:800;text-wrap:balance}
+.sub{color:var(--mute);font-size:14px}
+.fig{position:relative;height:min(68vh,720px);min-height:360px;background:#08111f;border-block:1px solid var(--line)}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.stamp{position:absolute;left:14px;top:12px;background:rgba(8,17,31,.82);border:1px solid var(--line);border-radius:10px;padding:8px 12px;pointer-events:none}
+.stamp .big{font-size:clamp(20px,2.6vw,28px);font-weight:700;line-height:1.1}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:1px 8px;border-radius:99px;margin-top:4px}
+.tag.past{background:#24364f;color:#cfe0f5}.tag.fut{background:var(--acc);color:#1b1300}
+.probe{position:absolute;right:12px;top:12px;background:rgba(8,17,31,.82);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:14px;pointer-events:none;white-space:nowrap}
+.load{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:15px}
+.ctl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;align-items:center;padding:12px max(3vw,14px);background:var(--panel)}
+button{font:600 15px Barlow,sans-serif;color:var(--ink);background:#1b2d48;border:1px solid #2d4466;border-radius:10px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#play{width:92px}
+.track{position:relative;padding-top:4px}
+input[type=range]{width:100%;height:44px;margin:0;background:transparent;accent-color:var(--acc);cursor:pointer}
+.days{position:relative;height:18px;font-size:13px;color:var(--mute)}
+.days span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.nowline{position:absolute;top:6px;bottom:22px;width:2px;background:var(--acc);pointer-events:none}
+.row{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:15px}
+.row label{display:flex;gap:6px;align-items:center;min-height:32px;cursor:pointer}
+.row input{width:18px;height:18px;accent-color:var(--acc)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;color:var(--mute);font-size:14px;margin-left:auto}
+.legend svg{vertical-align:middle}
+.band{padding:clamp(24px,4vw,48px) max(5vw,16px);max-width:1240px;margin:0 auto}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px 40px}
+h2{font-size:24px;line-height:1.1;margin:0 0 8px}
+p{margin:0 0 12px;max-width:68ch}
+.note{border-left:3px solid var(--acc);padding:4px 0 4px 14px;color:#cdd8e6}
+a{color:#8fc1ff}
+@media(max-width:600px){.fig{height:62vh}.legend{margin-left:0}.probe{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Highs, lows and fronts across North America</h1>
+  <div class="sub"><span id="src">Loading weather data…</span> · <a href="/globe.html">Try the 3D globe</a></div>
+</header>
+
+<div class="fig" id="fig">
+  <canvas id="cv"></canvas>
+  <div class="load" id="load">Loading map and weather data… <span id="pct"></span></div>
+  <div class="stamp"><div class="big" id="when">&nbsp;</div><span class="tag past" id="kind">&nbsp;</span></div>
+  <div class="probe" id="probe" hidden></div>
+</div>
+
+<div class="ctl">
+  <button id="play" aria-label="Play or pause the animation">▶ Play</button>
+  <div class="track">
+    <input type="range" id="t" min="0" max="1" step="0.01" value="0" aria-label="Time">
+    <div class="nowline" id="nowline"></div>
+    <div class="days" id="days"></div>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="lT" checked> Temperature</label>
+    <label><input type="checkbox" id="lP" checked> Isobars</label>
+    <label><input type="checkbox" id="lF" checked> Fronts</label>
+    <label><input type="checkbox" id="lC" checked> Highs and lows</label>
+    <div class="legend">
+      <span><svg width="46" height="16"><path d="M2 12H44" stroke="#3d8bff" stroke-width="3"/><path d="M8 12l5-9 5 9zM26 12l5-9 5 9z" fill="#3d8bff"/></svg> Cold front</span>
+      <span><svg width="46" height="16"><path d="M2 12H44" stroke="#ff4b4b" stroke-width="3"/><path d="M8 12a5 5 0 0 1 10 0zM26 12a5 5 0 0 1 10 0z" fill="#ff4b4b"/></svg> Warm front</span>
+      <span><svg width="46" height="18"><path d="M2 9H23" stroke="#3d8bff" stroke-width="3"/><path d="M23 9H44" stroke="#ff4b4b" stroke-width="3"/><path d="M8 9l5-8 5 8z" fill="#3d8bff"/><path d="M28 9a5 5 0 0 0 10 0z" fill="#ff4b4b"/></svg> Stationary</span>
+    </div>
+  </div>
+</div>
+
+<section class="band">
+  <div class="cols">
+    <div>
+      <h2>How to read it</h2>
+      <p><b style="color:var(--blue)">H</b> marks high pressure: sinking air, usually calm and clear. <b style="color:var(--red)">L</b> marks low pressure: rising air, clouds, rain or snow. Winds circle lows counter-clockwise and highs clockwise.</p>
+      <p>The thin white lines are <b>isobars</b>, lines of equal pressure every 4 hPa. Lines packed close together mean strong wind.</p>
+      <p>The colours show the temperature about 1.5 km up (the 850 hPa level), which tracks air masses better than ground temperature.</p>
+    </div>
+    <div>
+      <h2>Fronts</h2>
+      <p>A front is the boundary between two air masses. The symbols point the way the front is moving. A <b style="color:var(--blue)">cold front</b> is cold air pushing in, often with a sharp line of storms. A <b style="color:var(--red)">warm front</b> is warm air riding over cold, with long steady rain or snow ahead of it. A stationary front barely moves.</p>
+      <p>Drag the timeline, press Play, or use the left and right arrow keys. Scroll or pinch to zoom, drag to pan. Hover over the map to read the pressure and temperature at any spot.</p>
+    </div>
+    <div>
+      <h2>Where this comes from</h2>
+      <p id="srcLong">Data: Open-Meteo weather models.</p>
+      <p class="note">The fronts here are worked out by a computer from where temperature changes fastest. They are a good estimate, not the hand-drawn official analysis from forecasters, so expect a few odd or missing pieces.</p>
+    </div>
+  </div>
+</section>
+
+<script src="d3.min.js"></script>
+<script src="topojson-client.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+let base, zt = d3.zoomIdentity, D, M, frames = [], land, borders, proj, W = 0, H = 0, dpr = 1, pos = 0, playing = false, last = 0;
+const tCol = d3.scaleSequential(d3.interpolateRgbBasis(["#2b1a6b","#2f4fb0","#3f9bd6","#9fdcf0","#f2f2e6","#f6c35a","#e8702a","#b3202a","#5c0b1e"])).domain([-35, 30]);
+
+async function getJSON(url, onBytes) {
+  const r = await fetch(url);
+  const reader = r.body.getReader(); const parts = []; let n = 0;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); n += value.length; onBytes(n); }
+  return JSON.parse(new TextDecoder().decode(await new Blob(parts).arrayBuffer()));
+}
+
+function decode(b64, lo, sc) {
+  const s = atob(b64), a = new Float32Array(s.length);
+  for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) / sc + lo;
+  return a;
+}
+
+function fmtTime(iso, short) {
+  const d = new Date(iso.replace("Z", ":00Z"));
+  return short ? d.toLocaleDateString([], { weekday: "short", day: "numeric" })
+               : d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function resize() {
+  const r = cv.getBoundingClientRect(); dpr = Math.min(2, devicePixelRatio || 1);
+  W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr;
+  proj = d3.geoConicConformal().rotate([98, 0]).parallels([30, 60])
+    .fitExtent([[0, 0], [W, H]], { type: "MultiPoint", coordinates: W > H * 1.2
+      ? [[-140, 24], [-58, 24], [-98, 66]]
+      : [[-125, 24], [-70, 24], [-98, 62]] });
+  base = { s: proj.scale(), t: proj.translate() };
+  applyZoom();
+  draw();
+}
+
+function applyZoom() { if (!base) return; proj.scale(base.s * zt.k).translate([base.t[0] * zt.k + zt.x, base.t[1] * zt.k + zt.y]); }
+d3.select(cv).call(d3.zoom().scaleExtent([1, 6]).on("zoom", e => { zt = e.transform; applyZoom(); draw(); }));
+
+// grid coordinate (x along longitude, y along latitude) -> screen
+const g2s = (x, y) => proj([M.lon0 + x * M.step, M.lat0 + y * M.step]);
+
+function ringPath(ring) {
+  ctx.moveTo(...g2s(ring[0][0] - .5, ring[0][1] - .5));
+  for (let i = 1; i < ring.length; i++) ctx.lineTo(...g2s(ring[i][0] - .5, ring[i][1] - .5));
+  ctx.closePath();
+}
+
+function blend(a, b, f) { const o = new Float32Array(a.length); for (let i = 0; i < a.length; i++) o[i] = a[i] + (b[i] - a[i]) * f; return o; }
+
+function drawFront(fr) {
+  const pts = fr.pts.map(p => proj(p));
+  const col = fr.k === "cold" ? "#3d8bff" : fr.k === "warm" ? "#ff4b4b" : null;
+  // smooth line
+  const sm = []; const line = d3.line().curve(d3.curveBasis).context({
+    moveTo: (x, y) => sm.push([x, y]), lineTo: (x, y) => sm.push([x, y]),
+    bezierCurveTo: (a, b, c, d, x, y) => { const p0 = sm[sm.length - 1]; for (let t = .25; t <= 1; t += .25) { const u = 1 - t; sm.push([u*u*u*p0[0]+3*u*u*t*a+3*u*t*t*c+t*t*t*x, u*u*u*p0[1]+3*u*u*t*b+3*u*t*t*d+t*t*t*y]); } },
+    closePath() {}
+  });
+  line(pts);
+  // walk along, drawing line pieces and symbols every `gap` px
+  const gap = 34, size = 7; let acc = gap * .5, seg = 0;
+  ctx.lineWidth = 3; ctx.lineCap = "round";
+  for (let i = 1; i < sm.length; i++) {
+    const [x0, y0] = sm[i - 1], [x1, y1] = sm[i];
+    const L = Math.hypot(x1 - x0, y1 - y0); if (!L) continue;
+    const ex = (x1 - x0) / L, ey = (y1 - y0) / L;
+    const c = col || (Math.floor(seg / 1) % 2 ? "#ff4b4b" : "#3d8bff");
+    ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    acc += L;
+    while (acc >= gap) {
+      acc -= gap; const back = acc; const cx = x1 - ex * back, cy = y1 - ey * back;
+      const nx = ey * fr.side, ny = -ex * fr.side;
+      const kind = fr.k === "stat" ? (seg % 2 ? "warm" : "cold") : fr.k;
+      ctx.fillStyle = kind === "cold" ? "#3d8bff" : "#ff4b4b";
+      ctx.beginPath();
+      if (kind === "cold") {
+        const s = fr.k === "stat" ? 1 : 1;
+        ctx.moveTo(cx - ex * size, cy - ey * size); ctx.lineTo(cx + ex * size, cy + ey * size);
+        ctx.lineTo(cx + nx * size * 1.5 * s, cy + ny * size * 1.5 * s);
+      } else {
+        const s = fr.k === "stat" ? -1 : 1, a = Math.atan2(ey, ex);
+        const toward = Math.atan2(ny * s, nx * s);
+        // half-disc on the chosen side
+        const start = a, cw = ((toward - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI < 0;
+        ctx.arc(cx, cy, size, start, start + Math.PI, cw);
+      }
+      ctx.closePath(); ctx.fill(); seg++;
+    }
+  }
+}
+
+function draw() {
+  if (!D || !W) return;
+  const i0 = Math.min(Math.floor(pos), frames.length - 1), i1 = Math.min(i0 + 1, frames.length - 1), f = pos - i0;
+  const A = frames[i0], B = frames[i1];
+  const P = blend(A.p, B.p, f), T = blend(A.t, B.t, f);
+  const near = f < .5 ? A : B;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = "#08111f"; ctx.fillRect(0, 0, W, H);
+  const gp = d3.geoPath(proj, ctx);
+  // land base
+  ctx.beginPath(); gp(land); ctx.fillStyle = "#1a2638"; ctx.fill();
+  // temperature shading, clipped to grid area
+  if ($("lT").checked) {
+    ctx.save(); ctx.globalAlpha = .62;
+    const levels = d3.range(-40, 36, 2.5);
+    for (const c of d3.contours().size([M.ni, M.nj]).thresholds(levels)(T)) {
+      ctx.beginPath(); for (const poly of c.coordinates) for (const ring of poly) ringPath(ring);
+      ctx.fillStyle = tCol(c.value + 1.25); ctx.fill("evenodd");
+    }
+    ctx.restore();
+  }
+  // coastlines and borders
+  ctx.beginPath(); gp(land); ctx.strokeStyle = "rgba(10,20,36,.9)"; ctx.lineWidth = 2.2; ctx.stroke();
+  ctx.strokeStyle = "rgba(220,232,248,.55)"; ctx.lineWidth = .9; ctx.stroke();
+  ctx.beginPath(); gp(borders); ctx.strokeStyle = "rgba(220,232,248,.28)"; ctx.lineWidth = .7; ctx.stroke();
+  // isobars
+  if ($("lP").checked) {
+    ctx.strokeStyle = "rgba(255,255,255,.75)"; ctx.lineWidth = 1.1;
+    ctx.font = "600 11px Barlow, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const labels = [];
+    for (const c of d3.contours().size([M.ni, M.nj]).thresholds(d3.range(948, 1064, 4))(P)) {
+      ctx.beginPath(); for (const poly of c.coordinates) for (const ring of poly) {
+        // skip the frame edge: only draw interior segments
+        let pen = false;
+        for (const [x, y] of ring) {
+          const edge = x <= .6 || y <= .6 || x >= M.ni - .6 || y >= M.nj - .6;
+          if (edge) { pen = false; continue; }
+          const [sx, sy] = g2s(x - .5, y - .5);
+          pen ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); pen = true;
+        }
+        if (ring.length > 40) { const [x, y] = ring[Math.floor(ring.length / 3)]; if (x > 2 && y > 2 && x < M.ni - 2 && y < M.nj - 2) labels.push([g2s(x - .5, y - .5), c.value]); }
+      }
+      ctx.stroke();
+    }
+    const placed = [];
+    for (const [[x, y], v] of labels) { if (placed.some(([a, b]) => Math.hypot(a - x, b - y) < 60)) continue; placed.push([x, y]); ctx.fillStyle = "rgba(8,17,31,.85)"; ctx.fillRect(x - 15, y - 7, 30, 14); ctx.fillStyle = "#fff"; ctx.fillText(v, x, y); }
+  }
+  // fronts
+  if ($("lF").checked) { ctx.save(); ctx.globalAlpha = 1 - Math.abs(f - (f < .5 ? 0 : 1)) * 1.2; near.fronts.forEach(drawFront); ctx.restore(); }
+  // highs and lows
+  if ($("lC").checked) {
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const c of near.centres) {
+      const [x, y] = proj([c.lon, c.lat]);
+      ctx.font = "800 34px 'Barlow Semi Condensed', sans-serif";
+      ctx.lineWidth = 5; ctx.strokeStyle = "rgba(8,17,31,.9)"; ctx.strokeText(c.k, x, y);
+      ctx.fillStyle = c.k === "H" ? "#5aa2ff" : "#ff4b4b"; ctx.fillText(c.k, x, y);
+      ctx.font = "700 13px Barlow, sans-serif"; ctx.lineWidth = 4; ctx.strokeText(c.p, x, y + 23); ctx.fillStyle = "#fff"; ctx.fillText(c.p, x, y + 23);
+    }
+  }
+  $("when").textContent = fmtTime(near.time);
+  const k = $("kind"); k.textContent = near.kind === "analysis" ? "Past: what actually happened" : "Forecast";
+  k.className = "tag " + (near.kind === "analysis" ? "past" : "fut");
+}
+
+function setPos(v) { pos = Math.max(0, Math.min(frames.length - 1, v)); $("t").value = pos; draw(); }
+
+function tick(ts) {
+  if (!playing) return;
+  const dt = last ? (ts - last) / 1000 : 0; last = ts;
+  let v = pos + dt * 1.6; if (v >= frames.length - 1) v = 0;
+  setPos(v); requestAnimationFrame(tick);
+}
+
+function probe(e) {
+  const r = cv.getBoundingClientRect(), ll = proj.invert([e.clientX - r.left, e.clientY - r.top]);
+  const x = (ll[0] - M.lon0) / M.step, y = (ll[1] - M.lat0) / M.step, el = $("probe");
+  if (!(x >= 0 && y >= 0 && x < M.ni - 1 && y < M.nj - 1)) { el.hidden = true; return; }
+  const i0 = Math.floor(pos), f = pos - i0, A = frames[i0], B = frames[Math.min(i0 + 1, frames.length - 1)];
+  const at = (arr, X, Y) => arr[Y * M.ni + X];
+  const bil = arr => { const X = Math.floor(x), Y = Math.floor(y), u = x - X, v = y - Y;
+    return at(arr,X,Y)*(1-u)*(1-v)+at(arr,X+1,Y)*u*(1-v)+at(arr,X,Y+1)*(1-u)*v+at(arr,X+1,Y+1)*u*v; };
+  const p = bil(A.p) * (1 - f) + bil(B.p) * f, t = bil(A.t) * (1 - f) + bil(B.t) * f;
+  el.hidden = false;
+  el.textContent = `${ll[1].toFixed(1)}°, ${ll[0].toFixed(1)}° · ${p.toFixed(0)} hPa · ${t.toFixed(0)}°C aloft`;
+}
+
+async function init() {
+  let got = [0, 0];
+  const show = () => $("pct").textContent = `${((got[0] + got[1]) / 1e6).toFixed(1)} MB`;
+  const [data, topo] = await Promise.all([
+    getJSON("data.json", n => { got[0] = n; show(); }),
+    getJSON("countries.json", n => { got[1] = n; show(); })
+  ]);
+  D = data; M = D.meta;
+  frames = D.frames.map(fr => ({ ...fr, p: decode(fr.p, M.pEnc[0], M.pEnc[1]), t: decode(fr.t, M.tEnc[0], M.tEnc[1]) }));
+  land = topojson.feature(topo, topo.objects.land);
+  borders = topojson.mesh(topo, topo.objects.countries, (a, b) => a !== b);
+  const upd = new Date(M.updated).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  $("src").textContent = `${M.source} · updated ${upd}`;
+  $("srcLong").textContent = `Data: ${M.source}, on a ${M.step}° grid, fetched by this app's own server and refreshed every 6 hours (last update ${upd}). Times before now are the models' best estimate of what happened; later times are the forecast. Times are shown in your own time zone.`;
+  const s = $("t"); s.max = frames.length - 1; s.step = 0.02;
+  const firstFc = frames.findIndex(f => f.kind === "forecast");
+  const pct = i => (i / (frames.length - 1)) * 100;
+  $("nowline").style.left = `calc(${pct(firstFc - .5)}% )`;
+  $("days").innerHTML = frames.map((f, i) => f.time.endsWith("T12:00Z") && (innerWidth > 600 || new Date(f.time.replace("Z",":00Z")).getUTCDate() % 2) ? `<span style="left:${pct(i)}%">${fmtTime(f.time, true)}</span>` : "").join("");
+  $("load").remove();
+  const ro = new ResizeObserver(resize); ro.observe(cv);
+  setPos(firstFc - 1);
+}
+
+$("t").addEventListener("input", e => { playing = false; $("play").textContent = "▶ Play"; setPos(+e.target.value); });
+$("play").addEventListener("click", () => { playing = !playing; $("play").textContent = playing ? "❚❚ Pause" : "▶ Play"; last = 0; if (playing) requestAnimationFrame(tick); });
+for (const id of ["lT", "lP", "lF", "lC"]) $(id).addEventListener("change", draw);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" && e.target.type === "range") return;
+  if (e.key === "ArrowRight") setPos(Math.round(pos) + 1);
+  if (e.key === "ArrowLeft") setPos(Math.round(pos) - 1);
+});
+cv.addEventListener("pointermove", probe);
+cv.addEventListener("pointerleave", () => $("probe").hidden = true);
+init().catch(err => { $("load").textContent = "Could not load the weather data: " + err.message; });
+}
+</script>
+</body>
+</html>

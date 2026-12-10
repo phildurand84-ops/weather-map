@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weather globe</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;700;800&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<link href="/cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+/* Same look as the flat map, but the picture is a 3D globe you can spin. */
+:root{color-scheme:dark;--bg:#0a1424;--panel:#101e33;--ink:#e8eef6;--mute:#93a4ba;--line:#22344f;--acc:#ffd166}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif}
+body{display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:6px 20px;align-items:baseline;justify-content:space-between;padding:12px max(3vw,14px) 8px}
+h1{font:800 clamp(22px,3vw,32px)/1.05 "Barlow Semi Condensed",sans-serif;margin:0}
+header a{color:#8fc1ff;font-size:15px}
+.sub{color:var(--mute);font-size:14px}
+#globe{position:relative;flex:1;min-height:360px}
+.cesium-viewer-bottom{display:none}
+.stamp,.probe{position:absolute;z-index:2;background:rgba(8,17,31,.82);border:1px solid var(--line);border-radius:10px;pointer-events:none}
+.stamp{left:14px;top:12px;padding:8px 12px}
+.stamp .big{font:700 clamp(20px,2.4vw,26px)/1.1 "Barlow Semi Condensed",sans-serif}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:1px 8px;border-radius:99px;margin-top:4px;background:#24364f;color:#cfe0f5}
+.tag.fut{background:var(--acc);color:#1b1300}
+.probe{right:12px;top:12px;padding:6px 10px;font-size:14px;white-space:nowrap}
+.load{position:absolute;inset:0;z-index:3;display:grid;place-items:center;color:var(--mute);background:var(--bg)}
+.ctl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 14px;align-items:center;padding:12px max(3vw,14px);background:var(--panel)}
+button{font:600 15px Barlow,sans-serif;color:var(--ink);background:#1b2d48;border:1px solid #2d4466;border-radius:10px;min-height:44px;padding:0 16px;cursor:pointer}
+#play{width:92px}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);cursor:pointer}
+.row{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;font-size:15px}
+.row label{display:flex;gap:6px;align-items:center;cursor:pointer}
+.row input{width:18px;height:18px;accent-color:var(--acc)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Weather globe</h1>
+  <span class="sub" id="src">Loading…</span>
+  <a href="/">Back to the flat map</a>
+</header>
+<div id="globe">
+  <div class="load" id="load">Loading the globe and weather data…</div>
+  <div class="stamp"><div class="big" id="when">&nbsp;</div><span class="tag" id="kind">&nbsp;</span></div>
+  <div class="probe" id="probe" hidden></div>
+</div>
+<div class="ctl">
+  <button id="play">▶ Play</button>
+  <input type="range" id="t" min="0" max="1" step="0.02" value="0" aria-label="Time">
+  <div class="row">
+    <label><input type="checkbox" id="lT" checked> Temperature</label>
+    <label><input type="checkbox" id="lP" checked> Isobars</label>
+    <label><input type="checkbox" id="lF" checked> Fronts</label>
+    <label><input type="checkbox" id="lC" checked> Highs and lows</label>
+    <span class="sub">Drag to spin, scroll to zoom, right-drag or Ctrl-drag to tilt.</span>
+  </div>
+</div>
+
+<script>window.CESIUM_BASE_URL = "/cesium/";</script>
+<script src="/cesium/Cesium.js"></script>
+<script src="/d3.min.js"></script>
+<script src="/topojson-client.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+
+// ---------- 1. The globe ----------
+// No Cesium ion account needed: we use the Natural Earth satellite-style picture
+// that comes inside the cesium package, and a smooth globe with no 3D terrain.
+const viewer = new Cesium.Viewer("globe", {
+  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+    Cesium.TileMapServiceImageryProvider.fromUrl(Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII"))),
+  baseLayerPicker: false, geocoder: false, homeButton: false, sceneModePicker: false,
+  navigationHelpButton: false, animation: false, timeline: false, fullscreenButton: false,
+  infoBox: false, selectionIndicator: false,
+});
+viewer.scene.globe.enableLighting = false;
+viewer.scene.skyAtmosphere.show = true;
+viewer.camera.setView({ destination: Cesium.Cartesian3.fromDegrees(-98, 42, 8.5e6) });
+
+// ---------- 2. The weather picture ----------
+// We paint the weather onto a flat canvas where x = longitude and y = latitude,
+// then stretch that canvas over the matching rectangle of the globe.
+let D, M, frames = [], land, borders, pos = 0, playing = false, last = 0;
+let W, H, proj, ctx, canvases = [], flip = 0, current, shownCentres = null, labelsOn = null, centreLabels = [];
+const tCol = d3.scaleSequential(d3.interpolateRgbBasis(["#2b1a6b","#2f4fb0","#3f9bd6","#9fdcf0","#f2f2e6","#f6c35a","#e8702a","#b3202a","#5c0b1e"])).domain([-35, 30]);
+const PX_PER_DEG = 30;
+
+const g2s = (x, y) => proj([M.lon0 + x * M.step, M.lat0 + y * M.step]);
+function ringPath(ring) {
+  ctx.moveTo(...g2s(ring[0][0] - .5, ring[0][1] - .5));
+  for (let i = 1; i < ring.length; i++) ctx.lineTo(...g2s(ring[i][0] - .5, ring[i][1] - .5));
+  ctx.closePath();
+}
+function blend(a, b, f) { const o = new Float32Array(a.length); for (let i = 0; i < a.length; i++) o[i] = a[i] + (b[i] - a[i]) * f; return o; }
+function decode(b64, lo, sc) { const s = atob(b64), a = new Float32Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i) / sc + lo; return a; }
+function fmtTime(iso) { return new Date(iso.replace("Z", ":00Z")).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); }
+
+function drawFront(fr) {
+  const pts = fr.pts.map(p => proj(p));
+  const col = fr.k === "cold" ? "#3d8bff" : fr.k === "warm" ? "#ff4b4b" : null;
+  // smooth line
+  const sm = []; const line = d3.line().curve(d3.curveBasis).context({
+    moveTo: (x, y) => sm.push([x, y]), lineTo: (x, y) => sm.push([x, y]),
+    bezierCurveTo: (a, b, c, d, x, y) => { const p0 = sm[sm.length - 1]; for (let t = .25; t <= 1; t += .25) { const u = 1 - t; sm.push([u*u*u*p0[0]+3*u*u*t*a+3*u*t*t*c+t*t*t*x, u*u*u*p0[1]+3*u*u*t*b+3*u*t*t*d+t*t*t*y]); } },
+    closePath() {}
+  });
+  line(pts);
+  // walk along, drawing line pieces and symbols every `gap` px
+  const gap = 60, size = 12; let acc = gap * .5, seg = 0;
+  ctx.lineWidth = 5; ctx.lineCap = "round";
+  for (let i = 1; i < sm.length; i++) {
+    const [x0, y0] = sm[i - 1], [x1, y1] = sm[i];
+    const L = Math.hypot(x1 - x0, y1 - y0); if (!L) continue;
+    const ex = (x1 - x0) / L, ey = (y1 - y0) / L;
+    const c = col || (Math.floor(seg / 1) % 2 ? "#ff4b4b" : "#3d8bff");
+    ctx.strokeStyle = c; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    acc += L;
+    while (acc >= gap) {
+      acc -= gap; const back = acc; const cx = x1 - ex * back, cy = y1 - ey * back;
+      const nx = ey * fr.side, ny = -ex * fr.side;
+      const kind = fr.k === "stat" ? (seg % 2 ? "warm" : "cold") : fr.k;
+      ctx.fillStyle = kind === "cold" ? "#3d8bff" : "#ff4b4b";
+      ctx.beginPath();
+      if (kind === "cold") {
+        const s = fr.k === "stat" ? 1 : 1;
+        ctx.moveTo(cx - ex * size, cy - ey * size); ctx.lineTo(cx + ex * size, cy + ey * size);
+        ctx.lineTo(cx + nx * size * 1.5 * s, cy + ny * size * 1.5 * s);
+      } else {
+        const s = fr.k === "stat" ? -1 : 1, a = Math.atan2(ey, ex);
+        const toward = Math.atan2(ny * s, nx * s);
+        // half-disc on the chosen side
+        const start = a, cw = ((toward - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI < 0;
+        ctx.arc(cx, cy, size, start, start + Math.PI, cw);
+      }
+      ctx.closePath(); ctx.fill(); seg++;
+    }
+  }
+}
+
+function draw() {
+  if (!D) return;
+  const i0 = Math.min(Math.floor(pos), frames.length - 1), i1 = Math.min(i0 + 1, frames.length - 1), f = pos - i0;
+  const A = frames[i0], B = frames[i1], near = f < .5 ? A : B;
+  const P = blend(A.p, B.p, f), T = blend(A.t, B.t, f);
+  // paint into the canvas the globe is NOT showing right now, then swap (so Cesium notices the change)
+  flip = 1 - flip; const cv = canvases[flip]; ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, W, H);
+  const gp = d3.geoPath(proj, ctx);
+  if ($("lT").checked) {
+    ctx.save(); ctx.globalAlpha = .5;
+    for (const c of d3.contours().size([M.ni, M.nj]).thresholds(d3.range(-40, 36, 2.5))(T)) {
+      ctx.beginPath(); for (const poly of c.coordinates) for (const ring of poly) ringPath(ring);
+      ctx.fillStyle = tCol(c.value + 1.25); ctx.fill("evenodd");
+    }
+    ctx.restore();
+  }
+  ctx.beginPath(); gp(land); ctx.strokeStyle = "rgba(230,238,250,.6)"; ctx.lineWidth = 1.4; ctx.stroke();
+  ctx.beginPath(); gp(borders); ctx.strokeStyle = "rgba(230,238,250,.35)"; ctx.lineWidth = 1; ctx.stroke();
+  if ($("lP").checked) {
+    ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1.6;
+    ctx.font = "600 15px Barlow, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const labels = [];
+    for (const c of d3.contours().size([M.ni, M.nj]).thresholds(d3.range(948, 1064, 4))(P)) {
+      ctx.beginPath();
+      for (const poly of c.coordinates) for (const ring of poly) {
+        let pen = false;
+        for (const [x, y] of ring) {
+          if (x <= .6 || y <= .6 || x >= M.ni - .6 || y >= M.nj - .6) { pen = false; continue; }
+          const [sx, sy] = g2s(x - .5, y - .5); pen ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); pen = true;
+        }
+        if (ring.length > 16) { const [x, y] = ring[Math.floor(ring.length / 3)]; if (x > 2 && y > 2 && x < M.ni - 2 && y < M.nj - 2) labels.push([g2s(x - .5, y - .5), c.value]); }
+      }
+      ctx.stroke();
+    }
+    const placed = [];
+    for (const [[x, y], v] of labels) {
+      if (placed.some(([a, b]) => Math.hypot(a - x, b - y) < 90)) continue; placed.push([x, y]);
+      ctx.fillStyle = "rgba(8,17,31,.85)"; ctx.fillRect(x - 20, y - 9, 40, 18); ctx.fillStyle = "#fff"; ctx.fillText(v, x, y);
+    }
+  }
+  if ($("lF").checked) near.fronts.forEach(drawFront);
+  // soften the edges of the weather picture so it blends into the globe
+  ctx.save(); ctx.globalCompositeOperation = "destination-out";
+  const fade = 4 * PX_PER_DEG;
+  for (const [x0, y0, x1, y1, rx, ry, rw, rh] of [[0,0,fade,0, 0,0,fade,H], [W,0,W-fade,0, W-fade,0,fade,H], [0,0,0,fade, 0,0,W,fade], [0,H,0,H-fade, 0,H-fade,W,fade]]) {
+    const gr = ctx.createLinearGradient(x0, y0, x1, y1); gr.addColorStop(0, "rgba(0,0,0,1)"); gr.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gr; ctx.fillRect(rx, ry, rw, rh);
+  }
+  ctx.restore();
+  // highs and lows are real labels on the globe, so they stay upright and sharp
+  if (shownCentres !== near || labelsOn !== $("lC").checked) {
+    shownCentres = near; labelsOn = $("lC").checked;
+    for (const e of centreLabels) viewer.entities.remove(e);
+    centreLabels = !labelsOn ? [] : near.centres.map(c => viewer.entities.add({
+      position: Cesium.Cartesian3.fromDegrees(c.lon, c.lat),
+      label: { text: `${c.k}\n${c.p}`, font: "800 30px 'Barlow Semi Condensed', sans-serif",
+        fillColor: Cesium.Color.fromCssColorString(c.k === "H" ? "#5aa2ff" : "#ff4b4b"),
+        outlineColor: Cesium.Color.fromCssColorString("#08111f"), outlineWidth: 5,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE, horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin: Cesium.VerticalOrigin.CENTER, scaleByDistance: new Cesium.NearFarScalar(2e6, 1.2, 2e7, 0.6) },
+    }));
+  }
+  current = cv;
+  $("when").textContent = fmtTime(near.time);
+  const k = $("kind"); k.textContent = near.kind === "analysis" ? "Past: what actually happened" : "Forecast";
+  k.className = "tag" + (near.kind === "analysis" ? "" : " fut");
+}
+
+function setPos(v) { pos = Math.max(0, Math.min(frames.length - 1, v)); $("t").value = pos; draw(); }
+function tick(ts) {
+  if (!playing) return;
+  const dt = last ? (ts - last) / 1000 : 0; last = ts;
+  let v = pos + dt * 1.6; if (v >= frames.length - 1) v = 0;
+  setPos(v); requestAnimationFrame(tick);
+}
+
+async function init() {
+  const [data, topo] = await Promise.all([fetch("/data.json"), fetch("/countries.json")].map(p => p.then(r => {
+    if (!r.ok) throw new Error(r.status === 503 ? "the server is still downloading weather data, reload in a minute" : "HTTP " + r.status);
+    return r.json();
+  })));
+  D = data; M = D.meta;
+  frames = D.frames.map(fr => ({ ...fr, p: decode(fr.p, M.pEnc[0], M.pEnc[1]), t: decode(fr.t, M.tEnc[0], M.tEnc[1]) }));
+  land = topojson.feature(topo, topo.objects.land);
+  borders = topojson.mesh(topo, topo.objects.countries, (a, b) => a !== b);
+
+  // The canvas covers the data grid exactly, edge to edge.
+  const west = M.lon0 - M.step / 2, east = M.lon0 + (M.ni - .5) * M.step;
+  const south = M.lat0 - M.step / 2, north = M.lat0 + (M.nj - .5) * M.step;
+  W = Math.round((east - west) * PX_PER_DEG); H = Math.round((north - south) * PX_PER_DEG);
+  canvases = [0, 1].map(() => Object.assign(document.createElement("canvas"), { width: W, height: H }));
+  const k = PX_PER_DEG * 180 / Math.PI;   // pixels per radian
+  proj = d3.geoEquirectangular().scale(k).translate([-west * PX_PER_DEG, north * PX_PER_DEG]).clipExtent([[0, 0], [W, H]]);
+
+  viewer.entities.add({ rectangle: {
+    coordinates: Cesium.Rectangle.fromDegrees(west, south, east, north),
+    material: new Cesium.ImageMaterialProperty({ image: new Cesium.CallbackProperty(() => current, false), transparent: true }),
+  }});
+
+  const upd = new Date(M.updated).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  $("src").textContent = `${M.source} · updated ${upd}`;
+  $("t").max = frames.length - 1;
+  $("load").remove();
+  setPos(Math.max(0, frames.findIndex(f => f.kind === "forecast") - 1));
+}
+
+$("t").addEventListener("input", e => { playing = false; $("play").textContent = "▶ Play"; setPos(+e.target.value); });
+$("play").addEventListener("click", () => { playing = !playing; $("play").textContent = playing ? "❚❚ Pause" : "▶ Play"; last = 0; if (playing) requestAnimationFrame(tick); });
+for (const id of ["lT", "lP", "lF", "lC"]) $(id).addEventListener("change", draw);
+
+// Hover readout: find where the mouse touches the globe, then read the grid there.
+new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas).setInputAction(m => {
+  const el = $("probe"), hit = viewer.camera.pickEllipsoid(m.endPosition);
+  if (!hit || !D) { el.hidden = true; return; }
+  const c = Cesium.Cartographic.fromCartesian(hit), lon = Cesium.Math.toDegrees(c.longitude), lat = Cesium.Math.toDegrees(c.latitude);
+  const x = (lon - M.lon0) / M.step, y = (lat - M.lat0) / M.step;
+  if (!(x >= 0 && y >= 0 && x < M.ni - 1 && y < M.nj - 1)) { el.hidden = true; return; }
+  const i0 = Math.floor(pos), f = pos - i0, A = frames[i0], B = frames[Math.min(i0 + 1, frames.length - 1)];
+  const bil = arr => { const X = Math.floor(x), Y = Math.floor(y), u = x - X, v = y - Y, at = (a, b) => arr[b * M.ni + a];
+    return at(X,Y)*(1-u)*(1-v)+at(X+1,Y)*u*(1-v)+at(X,Y+1)*(1-u)*v+at(X+1,Y+1)*u*v; };
+  el.hidden = false;
+  el.textContent = `${lat.toFixed(1)}°, ${lon.toFixed(1)}° · ${(bil(A.p)*(1-f)+bil(B.p)*f).toFixed(0)} hPa · ${(bil(A.t)*(1-f)+bil(B.t)*f).toFixed(0)}°C aloft`;
+}, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+init().catch(err => { $("load").textContent = "Could not load: " + err.message; });
+}
+</script>
+</body>
+</html>
